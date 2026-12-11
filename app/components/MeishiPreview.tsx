@@ -23,6 +23,7 @@ import {
   ASSETS,
   LAYOUT,
   LINE_HEIGHT,
+  PHOTO_WINDOW,
   photoClip,
   TEMPLATE_ASPECT,
   cardText,
@@ -33,6 +34,7 @@ import {
   wToH,
 } from "@/lib/meishi-layout";
 import { useMeasureRun } from "@/lib/card-metrics";
+import { RIBBON_SPAN, RIBBON_TOP } from "@/lib/ribbon-profile";
 
 type Props = {
   /** The pictures themselves, one per pet. The card composes them. */
@@ -430,6 +432,52 @@ const MARK = "#2D6A4F";
 type Point = { x: number; y: number };
 
 /**
+ * The corner handles on every picture: how big the square is drawn, and how far
+ * from its middle a press still takes it — both in screen pixels, since a
+ * finger and a mouse are the same size whatever the card is shown at. The
+ * reach is a fingertip's (48 px across), so a phone can find the corner
+ * without aiming for it.
+ */
+const HANDLE_PX = 14;
+const HANDLE_REACH_PX = 24;
+
+type Corner = "tl" | "tr" | "bl" | "br";
+const CORNERS: readonly Corner[] = ["tl", "tr", "bl", "br"];
+
+/**
+ * The part of a picture's slot that can actually be seen: the slot, cut to the
+ * ribbon's ends at the sides and to the top of the ribbon's band at the
+ * bottom. The slot itself runs on down underneath the ribbon, where a corner
+ * could not be seen, let alone found.
+ */
+const PHOTO_SEEN_BOTTOM = Math.min(...RIBBON_TOP.map(([, y]) => y));
+
+function seenRect(slot: CardRect): CardRect {
+  const left = Math.max(slot.x, PHOTO_WINDOW.left, RIBBON_SPAN.left);
+  const right = Math.min(slot.x + slot.width, PHOTO_WINDOW.right, RIBBON_SPAN.right);
+  const top = slot.y;
+  const bottom = Math.min(slot.y + slot.height, PHOTO_SEEN_BOTTOM);
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+/** A corner of a rectangle, in card fractions. */
+const cornerOf = (rect: CardRect, corner: Corner): Point => ({
+  x: corner[1] === "l" ? rect.x : rect.x + rect.width,
+  y: corner[0] === "t" ? rect.y : rect.y + rect.height,
+});
+
+/** The corner across from this one — what a corner is pulled away from. */
+const OPPOSITE: Record<Corner, Corner> = { tl: "br", tr: "bl", bl: "tr", br: "tl" };
+
+/** The cursor a corner shows: the diagonal it pulls along. */
+const CORNER_CURSOR: Record<Corner, string> = {
+  tl: "nwse-resize",
+  br: "nwse-resize",
+  tr: "nesw-resize",
+  bl: "nesw-resize",
+};
+
+/**
  * What two fingers are doing, as one reading: the point between them, how far
  * apart they are, and the angle of the line joining them. Distances are in
  * card WIDTHS on both axes, so a spread that is mostly up-and-down counts the
@@ -450,14 +498,20 @@ const grip = (a: Point, b: Point): Grip => ({
 /**
  * What the hand is doing to one part.
  *
- * ONE finger moves it. TWO fingers on the same part size it — there is no
- * handle to find, which is the whole point: a corner three millimetres across
- * is not something anyone notices, and spreading two fingers on a picture is
- * something everyone already does.
+ * ONE finger moves it. TWO fingers on the same part size it, and so does
+ * pulling one of a picture's corner handles — the handles are there to be
+ * SEEN: nothing about a bare picture says it can be grabbed, and the squares
+ * on its corners are what say so.
  */
 type Drag =
   | { kind: "move"; key: PartKey; from: Adjust; start: Point }
-  | { kind: "pinch"; key: PartKey; from: Adjust; start: Grip };
+  | { kind: "pinch"; key: PartKey; from: Adjust; start: Grip }
+  /** A picture's corner handle pulled: sized by how far the pointer is from
+   *  the corner across from it, against how far it was at the start. */
+  | { kind: "corner"; key: PartKey; corner: Corner; from: Adjust; anchor: Point; reach: number };
+
+/** How far apart two card points are, in card widths on both axes. */
+const apart = (a: Point, b: Point) => Math.hypot(b.x - a.x, hToW(b.y - a.y));
 
 /**
  * The one thing the talent has to keep in their head is which part they are
@@ -477,6 +531,9 @@ function Editor({
   /** How the part being dragged has lined itself up, while it is being dragged
    *  and no longer — see `lib/card-adjust.ts`'s table. */
   const [guide, setGuide] = useState<Guide | null>(null);
+  /** The mouse pointer over the card — the hand over a picture, the closed
+   *  hand while one is being dragged, a diagonal over a corner. */
+  const [cursor, setCursor] = useState<string | undefined>(undefined);
   const host = useRef<HTMLDivElement | null>(null);
   const drag = useRef<Drag | null>(null);
   /** Every finger currently on the card, in the order they arrived. */
@@ -679,6 +736,41 @@ function Editor({
     }
   };
 
+  /**
+   * The corner handle under a pointer, if any: the nearest one within reach.
+   * Measured in screen pixels, from where the square is DRAWN — tucked inside
+   * its corner — so two pictures side by side each keep their own corner on
+   * their own side of the line between them.
+   */
+  const handleAt = (e: { clientX: number; clientY: number }): { key: PartKey; corner: Corner } | null => {
+    const box = host.current?.getBoundingClientRect();
+    if (!box?.width || !box.height) return null;
+    let best: { key: PartKey; corner: Corner; d: number } | null = null;
+    for (const part of card.parts) {
+      if (photoIndex(part.key) === null) continue;
+      const seen = seenRect(part.rect);
+      for (const corner of CORNERS) {
+        const c = cornerOf(seen, corner);
+        const inX = corner[1] === "l" ? 1 : -1;
+        const inY = corner[0] === "t" ? 1 : -1;
+        const cx = box.left + c.x * box.width + (inX * HANDLE_PX) / 2;
+        const cy = box.top + c.y * box.height + (inY * HANDLE_PX) / 2;
+        const d = Math.hypot(e.clientX - cx, e.clientY - cy);
+        if (d <= HANDLE_REACH_PX && (!best || d < best.d)) best = { key: part.key, corner, d };
+      }
+    }
+    return best && { key: best.key, corner: best.corner };
+  };
+
+  /** What the mouse pointer shows when nothing is held: see `cursor`. */
+  const hoverCursor = (e: PointerEvent): string | undefined => {
+    const handle = handleAt(e);
+    if (handle) return CORNER_CURSOR[handle.corner];
+    const point = at(e);
+    const key = point && hit(card, point, selected);
+    return key && photoIndex(key) !== null ? "grab" : undefined;
+  };
+
   /** The two fingers a pinch is being read from, oldest first. */
   const pair = () => [...fingers.current.values()].slice(0, 2);
 
@@ -705,11 +797,37 @@ function Editor({
     // left to rest: the drag already in hand carries on unchanged.
     if (held) return;
 
+    // A picture's corner, before the picture itself: the corner sits on it.
+    const handle = handleAt(e);
+    if (handle) {
+      const slot = rectOf(handle.key);
+      if (slot) {
+        const seen = seenRect(slot);
+        const anchor = cornerOf(seen, OPPOSITE[handle.corner]);
+        const reach = apart(anchor, point);
+        if (reach) {
+          setSelected(handle.key);
+          capture(e);
+          drag.current = {
+            kind: "corner",
+            key: handle.key,
+            corner: handle.corner,
+            from: readPart(adjust, handle.key),
+            anchor,
+            reach,
+          };
+          setCursor(CORNER_CURSOR[handle.corner]);
+          return;
+        }
+      }
+    }
+
     const key = hit(card, point, selected);
     setSelected(key);
     if (!key) return;
     capture(e);
     drag.current = { kind: "move", key, from: readPart(adjust, key), start: point };
+    if (photoIndex(key) !== null) setCursor("grabbing");
   };
 
   const onMove = (e: PointerEvent<HTMLDivElement>) => {
@@ -717,7 +835,20 @@ function Editor({
     if (!point) return;
     if (fingers.current.has(e.pointerId)) fingers.current.set(e.pointerId, point);
     const d = drag.current;
-    if (!d) return;
+    if (!d) {
+      if (e.pointerType === "mouse") {
+        const next = hoverCursor(e);
+        if (next !== cursor) setCursor(next);
+      }
+      return;
+    }
+
+    if (d.kind === "corner") {
+      // Pulled away from the corner across from it, the picture grows; pushed
+      // towards it, it shrinks — about that far corner, which stays put.
+      zoomTo(d.key, d.from, (d.from.scale * apart(d.anchor, point)) / d.reach, d.anchor);
+      return;
+    }
 
     const unit = travelOf(d.key);
 
@@ -753,6 +884,7 @@ function Editor({
     setGuide(null);
     if (!fingers.current.size) {
       drag.current = null;
+      setCursor(e.pointerType === "mouse" ? hoverCursor(e) : undefined);
       return;
     }
     // One finger of a pinch lifted and the other is still down: carry on from
@@ -773,18 +905,19 @@ function Editor({
       // press-and-hold callout over the card's pictures does the same, so that
       // is turned off here too.
       className="absolute inset-0 touch-none select-none"
-      style={{ WebkitTouchCallout: "none" }}
+      style={{ WebkitTouchCallout: "none", cursor }}
       onPointerDown={onDown}
       onPointerMove={onMove}
       onPointerUp={release}
       onPointerCancel={release}
     >
-      {/* What can be picked up. A faint dotted frame round every movable part,
+      {/* What can be picked up. A faint dotted frame round every pet's column,
           for as long as the card is being laid out — this screen is the one
           that says what can be moved, and the confirmation screen (which has
-          no editor at all) is where the finished card is seen. */}
+          no editor at all) is where the finished card is seen. The pictures
+          say it with their corner handles instead, below. */}
       {card.parts
-        .filter((part) => part.key !== selected)
+        .filter((part) => part.key !== selected && photoIndex(part.key) === null)
         .map((part) => (
           <div
             key={part.key}
@@ -800,15 +933,48 @@ function Editor({
       {guide && <GuideMark guide={guide} />}
 
       {selected && rect && (
-        // The frame the part in hand is wearing. Nothing is hung on it: the
-        // photo is sized by spreading two fingers on it and a pet's column by
-        // the control under the preview, so there is no corner to find.
+        // The frame the part in hand is wearing. A picture's is cut to what
+        // can be seen of it, so it meets the handles at their corners.
         <div
           data-selected=""
           className="absolute border-2 pointer-events-none"
-          style={{ ...frame(rect), borderColor: MARK }}
+          style={{
+            ...frame(photoIndex(selected) === null ? rect : seenRect(rect)),
+            borderColor: MARK,
+          }}
         />
       )}
+
+      {/* Every picture's four corners, always: the square handles anyone who
+          has edited a picture anywhere knows to pull. Each is tucked inside
+          its own corner, so two pictures side by side never share one. They
+          are drawn on the editor only — the print file and the finished card
+          are drawn from the card's values, not from this screen. */}
+      {card.parts
+        .filter((part) => photoIndex(part.key) !== null)
+        .flatMap((part) => {
+          const seen = seenRect(part.rect);
+          return CORNERS.map((corner) => {
+            const c = cornerOf(seen, corner);
+            return (
+              <div
+                key={`${part.key}-${corner}`}
+                aria-hidden
+                data-handle={corner}
+                data-part={part.key}
+                className="absolute bg-white border-[1.5px] pointer-events-none shadow-sm"
+                style={{
+                  left: pct(c.x),
+                  top: pct(c.y),
+                  width: HANDLE_PX,
+                  height: HANDLE_PX,
+                  borderColor: MARK,
+                  transform: `translate(${corner[1] === "l" ? 0 : -100}%, ${corner[0] === "t" ? 0 : -100}%)`,
+                }}
+              />
+            );
+          });
+        })}
     </div>
   );
 }
