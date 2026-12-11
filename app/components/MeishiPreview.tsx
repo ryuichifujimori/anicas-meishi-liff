@@ -409,6 +409,19 @@ const TOUCH_SLOP = 0.008;
 const PINCHABLE = (key: PartKey) => photoIndex(key) !== null;
 
 /**
+ * How fast the wheel sizes a picture, per pixel of scroll. A mouse's notch is
+ * about 100 px, which makes it a fifth bigger or smaller per notch.
+ */
+const WHEEL_RATE = 0.002;
+
+/**
+ * The same for two fingers on a trackpad, which reports far smaller steps than
+ * a wheel does — so that spreading them sizes the picture about as fast as
+ * spreading two fingers on a phone.
+ */
+const PINCH_RATE = 0.01;
+
+/**
  * The green the editing marks are drawn in — the app's own, so the card is
  * never marked up in a colour that could be mistaken for the design.
  */
@@ -468,16 +481,19 @@ function Editor({
   const drag = useRef<Drag | null>(null);
   /** Every finger currently on the card, in the order they arrived. */
   const fingers = useRef(new Map<number, Point>());
+  /**
+   * What the wheel and the trackpad size the picture from. They are listened
+   * to by hand (see below), so they read the card through this rather than
+   * through a closure caught when the listener was hung. `adjust` is
+   * overwritten the moment a step is sent, not only when the card comes back
+   * re-rendered: a wheel turned quickly sends several steps between renders,
+   * and each has to grow from the one before it.
+   */
+  const live = useRef({ card, adjust, onChange });
+  live.current = { card, adjust, onChange };
 
   /** Pointer position in card fractions: x across the width, y down the height. */
-  const at = (e: PointerEvent): Point | null => {
-    const box = host.current?.getBoundingClientRect();
-    if (!box?.width || !box.height) return null;
-    return {
-      x: (e.clientX - box.left) / box.width,
-      y: (e.clientY - box.top) / box.height,
-    };
-  };
+  const at = (e: PointerEvent): Point | null => pointAt(e);
 
   const rectOf = (key: PartKey) => card.parts.find((part) => part.key === key)?.rect ?? null;
 
@@ -523,18 +539,125 @@ function Editor({
     const refuse = (e: TouchEvent) => {
       if (drag.current) e.preventDefault();
     };
-    // And the same for the phone's own two-finger zoom, which Safari announces
-    // separately from the touches themselves.
-    const stopZoom = (e: Event) => e.preventDefault();
+    // Whether a finger is on the glass. Safari announces a two-finger zoom
+    // with the same events whether it comes from a phone's screen or from a
+    // Mac's trackpad; only the trackpad's is read below, because on a phone
+    // the two fingers are already sizing the picture through `onMove`.
+    let touching = false;
+    const touchStart = () => {
+      touching = true;
+    };
+    const touchEnd = (e: TouchEvent) => {
+      touching = e.touches.length > 0;
+    };
+    // The trackpad's zoom, in Safari: sized from where it started, by the
+    // scale Safari reports, about the pointer.
+    let zoom: { key: PartKey; from: Adjust } | null = null;
+    let pointer: Point | null = null;
+    const gestureStart = (e: Event) => {
+      e.preventDefault();
+      zoom = null;
+      if (touching || !pointer) return;
+      const { card, adjust } = live.current;
+      const key = photoAt(card, pointer);
+      if (key) zoom = { key, from: readPart(adjust, key) };
+    };
+    const gestureChange = (e: Event) => {
+      e.preventDefault();
+      const scale = (e as Event & { scale?: number }).scale;
+      if (touching || !zoom || !pointer || !scale) return;
+      zoomTo(zoom.key, zoom.from, zoom.from.scale * scale, pointer);
+    };
+    const track = (e: MouseEvent) => {
+      pointer = pointAt(e);
+    };
+
+    /**
+     * The wheel, and two fingers spread or closed on a trackpad — which Chrome
+     * and Edge hand the page as a wheel with Ctrl held. Over a picture it sizes
+     * that picture about the pointer and the page stays where it is; anywhere
+     * else it is left alone, and the page scrolls as it always does.
+     *
+     * Hung by hand for the same reason as `touchmove`: React's wheel listener
+     * is passive, so it could not keep the page from scrolling.
+     */
+    const wheel = (e: WheelEvent) => {
+      const point = pointAt(e);
+      if (!point) return;
+      const { card, adjust } = live.current;
+      const key = photoAt(card, point);
+      if (!key) return;
+      e.preventDefault();
+      // Lines and pages are turned into pixels, so a mouse that reports in
+      // notches grows the picture by as much as one that reports in pixels.
+      const px = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1);
+      if (!px) return;
+      const from = readPart(adjust, key);
+      zoomTo(key, from, from.scale * Math.exp(-px * (e.ctrlKey ? PINCH_RATE : WHEEL_RATE)), point);
+    };
+
     surface.addEventListener("touchmove", refuse, { passive: false });
-    surface.addEventListener("gesturestart", stopZoom);
-    surface.addEventListener("gesturechange", stopZoom);
+    surface.addEventListener("touchstart", touchStart, { passive: true });
+    surface.addEventListener("touchend", touchEnd, { passive: true });
+    surface.addEventListener("touchcancel", touchEnd, { passive: true });
+    surface.addEventListener("gesturestart", gestureStart);
+    surface.addEventListener("gesturechange", gestureChange);
+    surface.addEventListener("mousemove", track);
+    surface.addEventListener("wheel", wheel, { passive: false });
     return () => {
       surface.removeEventListener("touchmove", refuse);
-      surface.removeEventListener("gesturestart", stopZoom);
-      surface.removeEventListener("gesturechange", stopZoom);
+      surface.removeEventListener("touchstart", touchStart);
+      surface.removeEventListener("touchend", touchEnd);
+      surface.removeEventListener("touchcancel", touchEnd);
+      surface.removeEventListener("gesturestart", gestureStart);
+      surface.removeEventListener("gesturechange", gestureChange);
+      surface.removeEventListener("mousemove", track);
+      surface.removeEventListener("wheel", wheel);
     };
+    // Everything it reads changes on every render, so it is read through
+    // `live` and `host`; hanging the listeners again each time would only
+    // drop a gesture already in progress.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /** A pointer's position in card fractions, from any mouse or wheel event. */
+  const pointAt = (e: { clientX: number; clientY: number }): Point | null => {
+    const box = host.current?.getBoundingClientRect();
+    if (!box?.width || !box.height) return null;
+    return {
+      x: (e.clientX - box.left) / box.width,
+      y: (e.clientY - box.top) / box.height,
+    };
+  };
+
+  /**
+   * Sizes one picture to `scale`, keeping the spot under `point` where it is —
+   * the way a picture grows under the pointer anywhere else on a computer.
+   * Held to what the slot allows on the way in, exactly as a drag is: never
+   * smaller than its slot, never pulled off any of its edges.
+   */
+  const zoomTo = (key: PartKey, from: Adjust, scale: number, point: Point) => {
+    const { card, adjust, onChange: send } = live.current;
+    const slot = card.parts.find((part) => part.key === key)?.rect;
+    if (!slot || !from.scale) return;
+    // The pointer, in the slot's own fractions from its centre — the units the
+    // picture's `dx`/`dy` are kept in.
+    const u = (point.x - (slot.x + slot.width / 2)) / slot.width;
+    const v = (point.y - (slot.y + slot.height / 2)) / slot.height;
+    const grow = scale / from.scale;
+    const next = writePart(
+      adjust,
+      key,
+      card.clamp(key, {
+        scale,
+        dx: u + (from.dx - u) * grow,
+        dy: v + (from.dy - v) * grow,
+      }),
+    );
+    live.current = { ...live.current, adjust: next };
+    setSelected(key);
+    send(next);
+  };
 
   /**
    * Every later move of this finger is delivered to the SURFACE, wherever the
@@ -726,6 +849,35 @@ function GuideMark({ guide }: { guide: Guide }) {
       ))}
     </>
   );
+}
+
+/**
+ * The picture under a point, if any: only where the photo can actually be seen
+ * — inside its slot and above the ribbon, with no slop — so the wheel never
+ * takes the page's scroll anywhere that does not look like the photo.
+ */
+function photoAt(card: ResolvedCard, point: Point): PartKey | null {
+  if (!inside(photoClip(card.photo), point)) return null;
+  const part = card.parts.find(
+    ({ key, rect }) =>
+      photoIndex(key) !== null &&
+      point.x >= rect.x &&
+      point.x <= rect.x + rect.width &&
+      point.y >= rect.y &&
+      point.y <= rect.y + rect.height,
+  );
+  return part?.key ?? null;
+}
+
+/** Whether a point lies inside a polygon given in card fractions. */
+function inside(polygon: readonly (readonly [number, number])[], { x, y }: Point): boolean {
+  let hit = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const [xi, yi] = polygon[i];
+    const [xj, yj] = polygon[j];
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit;
+  }
+  return hit;
 }
 
 /**
