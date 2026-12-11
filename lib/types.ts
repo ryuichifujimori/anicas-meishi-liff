@@ -47,4 +47,8 @@ export type SubmitPayload = {
   // way they left it, and a second face is a key rather than a new field.
   adjust: CardAdjust;
   line_user_id: string | null;
+  // The order's own id, made fresh on every send. The original pictures and
+  // source.json are kept under the same id in the ops app, which is how a card
+  // is found again when it has to be fixed.
+  client_order_id: string;
 };

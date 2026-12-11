@@ -13,8 +13,31 @@ import { getLineUserId, initLiff } from "@/lib/liff";
 import { generateMeishiCardImage } from "@/lib/card-image";
 import { generateMeishiQr } from "@/lib/qr";
 import { buildSubmitPayload, postMeishiOrder, toPrintInput } from "@/lib/submit";
+import { generateMeishiPrintPdf } from "@/lib/print";
+import {
+  buildMeishiSource,
+  loadMeishiEdit,
+  newClientOrderId,
+  postMeishiEdit,
+  uploadMeishiSources,
+} from "@/lib/meishi-source";
 
 const TOTAL_STEPS = 5;
+
+/** The step a card that is being fixed opens on: the card itself. */
+const PREVIEW_STEP = 4;
+
+/**
+ * A card opened to be fixed — `?edit=<token>` — rather than ordered.
+ * `loading` while its source and pictures are fetched, `ready` once the form
+ * holds them, `failed` when the token is no good or anything cannot be read.
+ */
+type Edit = { token: string; status: "loading" | "ready" | "failed" };
+
+const editTokenInUrl = (): string | null => {
+  const token = new URLSearchParams(window.location.search).get("edit");
+  return token && token.trim() ? token.trim() : null;
+};
 
 const initialPet = (): Pet => ({ breed: "", name: "" });
 
@@ -41,11 +64,35 @@ export default function Page() {
   // and hold. Drawn once the order is away and shown, nothing else: it is not
   // in the payload and nothing sent to GAS is built from it.
   const [cardImage, setCardImage] = useState<string | null>(null);
+  // Set only when the form was opened to fix a card already ordered. Staff
+  // open that link in an ordinary browser, so LINE is not asked to log anyone
+  // in, and the card is sent back to the ops app instead of to GAS.
+  const [edit, setEdit] = useState<Edit | null>(null);
 
   useEffect(() => {
-    initLiff().then(() => {
-      setLineUserId(getLineUserId());
-    });
+    const token = editTokenInUrl();
+    if (!token) {
+      initLiff().then(() => {
+        setLineUserId(getLineUserId());
+      });
+      return;
+    }
+    setEdit({ token, status: "loading" });
+    let dropped = false;
+    loadMeishiEdit(token)
+      .then(({ source: _source, ...values }) => {
+        if (dropped) return;
+        setData((d) => ({ ...d, ...values, composedPhoto: null }));
+        setStep(PREVIEW_STEP);
+        setEdit({ token, status: "ready" });
+      })
+      .catch((e) => {
+        console.error("[edit] could not open the card", e);
+        if (!dropped) setEdit({ token, status: "failed" });
+      });
+    return () => {
+      dropped = true;
+    };
   }, []);
 
   // Regenerate the styled QR whenever the Instagram handle changes. One
@@ -82,7 +129,38 @@ export default function Page() {
   const next = () => setStep((s) => Math.min(TOTAL_STEPS, s + 1));
   const back = () => setStep((s) => Math.max(1, s - 1));
 
+  // Fixing a card: the same print file, drawn the same way, goes back to the
+  // ops app in place of the one the order was sent with — and with it the
+  // values it was drawn from, so the card can be fixed again from here.
+  const resubmit = async (token: string) => {
+    setSubmitError(null);
+    if (!data.composedPhoto) {
+      setSubmitError("写真が準備できていません。");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const print = await generateMeishiPrintPdf(toPrintInput(data));
+      await postMeishiEdit(token, print, buildMeishiSource(data));
+      try {
+        setCardImage(await generateMeishiCardImage(toPrintInput(data)));
+      } catch (e) {
+        console.error("card image failed", e);
+      }
+      setSubmitted(true);
+    } catch (e) {
+      console.error(e);
+      setSubmitError("送信に失敗しました。電波の良い場所で再度お試しください。");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const submit = async () => {
+    if (edit) {
+      if (edit.status === "ready") await resubmit(edit.token);
+      return;
+    }
     setSubmitError(null);
 
     const gasUrl = process.env.NEXT_PUBLIC_GAS_URL;
@@ -101,7 +179,15 @@ export default function Page() {
       // this handler, so the same two calls can be made from a payment
       // completion handler later. It is the slow part of sending, and what
       // says so on screen is the turning mark on the button in Step5Confirm.
-      const payload = await buildSubmitPayload(data, lineUserId);
+      //
+      // The original pictures and source.json go up beside the order first,
+      // so the card can be fixed later without asking the talent again. They
+      // start going up while the PDF is drawn; the order waits for them, but
+      // a failure there never stops it — `uploadMeishiSources` does not throw.
+      const clientOrderId = newClientOrderId();
+      const kept = uploadMeishiSources(clientOrderId, data);
+      const payload = await buildSubmitPayload(data, lineUserId, clientOrderId);
+      await kept;
       await postMeishiOrder(gasUrl, payload);
       // The order has gone. The picture of the card is for the talent to keep,
       // so failing to draw one must not turn a sent order into an error.
@@ -127,10 +213,16 @@ export default function Page() {
         <div className="w-16 h-16 rounded-full bg-[#2D6A4F] text-white flex items-center justify-center text-3xl mb-4">
           ✓
         </div>
-        <h1 className="text-xl font-bold mb-2">送信完了しました</h1>
-        <p className="text-sm text-gray-600">
-          ご注文ありがとうございます。確認次第、ご連絡いたします。
-        </p>
+        {edit ? (
+          <h1 className="text-xl font-bold mb-2">差し替えました</h1>
+        ) : (
+          <>
+            <h1 className="text-xl font-bold mb-2">送信完了しました</h1>
+            <p className="text-sm text-gray-600">
+              ご注文ありがとうございます。確認次第、ご連絡いたします。
+            </p>
+          </>
+        )}
         {/* The finished card, as a picture of itself. A plain <img> carrying
             its own image data is what a phone offers to save on a
             press-and-hold, so there is no button to save it with — and
@@ -157,6 +249,18 @@ export default function Page() {
             </p>
           </div>
         )}
+      </main>
+    );
+  }
+
+  // A card that cannot be opened says that and nothing else; one that is still
+  // on its way shows nothing of the form yet, so no step is shown empty.
+  if (edit && edit.status !== "ready") {
+    return (
+      <main className="mx-auto w-full max-w-[480px] min-h-screen p-6 flex items-center justify-center text-center">
+        <p className="text-sm text-gray-600" data-edit-status={edit.status}>
+          {edit.status === "failed" ? "この名刺は直せません" : "読み込み中…"}
+        </p>
       </main>
     );
   }
@@ -208,6 +312,7 @@ export default function Page() {
             igName={data.ig_name}
             ownerName={data.owner_name}
             adjust={data.adjust.front}
+            photosLocked={edit !== null}
             onPhotosChange={setPhotos}
             onComposed={setComposed}
             onAdjustChange={setFrontAdjust}
