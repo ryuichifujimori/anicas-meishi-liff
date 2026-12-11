@@ -43,24 +43,36 @@ export function Step5Confirm({ data, submitting, error, onSubmit, onBack }: Prop
 
       {error && <div className="text-sm text-red-600">{error}</div>}
 
-      <div className="flex gap-3">
-        <button
-          type="button"
-          onClick={onBack}
-          disabled={submitting}
-          className="flex-1 py-3 rounded-lg border border-gray-300 bg-white text-gray-700 font-semibold disabled:opacity-50"
-        >
-          戻る
-        </button>
-        <button
-          type="button"
-          onClick={onSubmit}
-          disabled={submitting}
-          className="flex-1 py-3 rounded-lg bg-[#2D6A4F] text-white font-semibold disabled:opacity-50 inline-flex items-center justify-center gap-2"
-        >
-          {submitting && <Turning />}
-          {submitting ? "送信中…" : "送信する"}
-        </button>
+      <div>
+        <div className="flex gap-3">
+          <button
+            type="button"
+            onClick={onBack}
+            disabled={submitting}
+            className="flex-1 py-3 rounded-lg border border-gray-300 bg-white text-gray-700 font-semibold disabled:opacity-50"
+          >
+            戻る
+          </button>
+          <button
+            type="button"
+            onClick={onSubmit}
+            disabled={submitting}
+            className="flex-1 py-3 rounded-lg bg-[#2D6A4F] text-white font-semibold disabled:opacity-50 inline-flex items-center justify-center gap-2"
+          >
+            {submitting && <Turning />}
+            {submitting ? "送信中…" : "送信する"}
+          </button>
+        </div>
+        {/* How long to wait, said only while it is being waited for. The
+            turning mark says something is happening but not for how long, and
+            a screen closed mid-way loses the order. It sits below the buttons,
+            at the very end of the page, so nothing above it moves; when the
+            order is not being sent it is not there at all. */}
+        {submitting && (
+          <p data-sending-note="" className="mt-2 text-xs text-gray-500 text-center">
+            送信には1分ほどかかります。画面を閉じずにお待ちください。
+          </p>
+        )}
       </div>
     </div>
   );
