@@ -17,6 +17,9 @@ type Props = {
   ownerName: string;
   /** Where the talent has put the card's five movable parts. */
   adjust: FaceAdjust;
+  /** True while a card already ordered is being fixed: its pictures are the
+   *  ones kept with the order, and they are not swapped here. */
+  photosLocked?: boolean;
   onPhotosChange: (photos: (PetPhoto | null)[]) => void;
   onComposed: (dataUrl: string) => void;
   onAdjustChange: (adjust: FaceAdjust) => void;
@@ -33,6 +36,7 @@ export function Step4Photos({
   igName,
   ownerName,
   adjust,
+  photosLocked = false,
   onPhotosChange,
   onComposed,
   onAdjustChange,
@@ -75,6 +79,7 @@ export function Step4Photos({
             <button
               type="button"
               onClick={() => fileInputs.current[i]?.click()}
+              disabled={photosLocked}
               className="w-full aspect-square rounded-lg border-2 border-dashed border-gray-300 bg-white flex items-center justify-center overflow-hidden"
             >
               {loadingIdx === i ? (

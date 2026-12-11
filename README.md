@@ -281,6 +281,27 @@ payload には入れておらず、GAS に送るものをこの絵から作っ�
 - `docs/photo-payload-verification.md` … 写真を単体で送るのをやめたとき
   （送信時間・入稿PDFの画素一致・画面の画素一致）
 
+## 元データの保存と「直す」
+
+ふつうの注文では、送信のときに注文ごとの `client_order_id`（uuid）を作り、
+**元の写真（ペットの番号で `photo-1.jpg`〜`photo-3.jpg`、長辺2000px以下の JPEG）と
+`source.json`** を ops（`https://aninavi-search.vercel.app`、`NEXT_PUBLIC_OPS_URL` で差し替え可）
+の上げる用URLへ直接上げてから、今まで通り GAS へ送る。上げるのに失敗しても
+GAS への送信は止めない（`lib/meishi-source.ts` の `uploadMeishiSources` は例外を投げない）。
+
+`source.json` は同じ名刺をもう一度組み立てるための値すべて:
+ペットの数・ペットごとの種類と名前・Instagram・アカウント名・飼い主名・
+ペットごとの写真のファイル名と大きさ・`adjust`（写真の区画ごとの位置と大きさ／
+ペットの列ごとの位置／文字の大きさ）。
+
+スタッフが `?edit=<鍵>` で開くと、LINE へのログインを求めずに
+`GET /api/meishi-edit/<鍵>` から source と写真を読み、ステップ4（名刺プレビュー）から始まる。
+画面は今のものをそのまま使い、写真の差し替えだけはできない。送信すると GAS ではなく
+`POST /api/meishi-edit/<鍵>` に `{ print_base64, source }` を送り、「差し替えました」と
+完成した名刺の絵を出す。鍵が合わない・読めないときは「この名刺は直せません」だけを出す。
+
+検証記録は [docs/meishi-edit-verification.md](docs/meishi-edit-verification.md)。
+
 ## GAS への送信ペイロード
 
 ```json
@@ -297,9 +318,13 @@ payload には入れておらず、GAS に送るものをこの絵から作っ�
       "text":  1
     }
   },
-  "line_user_id": "Uxxxx"
+  "line_user_id": "Uxxxx",
+  "client_order_id": "0c18f496-d0c1-41e1-a8f0-d9b94c3f8b52"
 }
 ```
+
+- `client_order_id` … 送信のたびに作る注文のid。元の写真と source.json は ops 側で
+  この id の下に置かれる。
 
 - `print_base64` … 印刷用 PDF（data URL）。`{ig_handle}_print.pdf` として保存する。
 - `adjust` … タレントがプレビューの上で動かした位置と大きさ。面ごと（いまは

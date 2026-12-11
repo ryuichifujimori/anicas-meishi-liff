@@ -42,6 +42,7 @@ export function toPrintInput(form: FormData): MeishiPrintInput {
 export async function buildSubmitPayload(
   form: FormData,
   lineUserId: string | null,
+  clientOrderId: string,
 ): Promise<SubmitPayload> {
   if (!form.composedPhoto) throw new Error("composedPhoto is required");
 
@@ -58,6 +59,7 @@ export async function buildSubmitPayload(
     print_base64,
     adjust: form.adjust,
     line_user_id: lineUserId,
+    client_order_id: clientOrderId,
   };
 }
 
