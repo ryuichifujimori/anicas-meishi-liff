@@ -146,10 +146,28 @@ export const PAPER_COLOR = "#FFFFFF";
  * fractions of the card WIDTH — exactly how CSS resolves them for an
  * absolutely positioned child, so the preview and the print file agree.
  */
+/**
+ * The Instagram glyph drawn into /meishi-template.png. Its inked pixels run
+ * rows 1464 … 1565 and columns 69 … 171 of the file, so its middle is row 1515.
+ * The two Instagram lines are stacked about that row, whatever size they end
+ * up at, so the glyph always sits level with the middle of the pair.
+ */
+const IG_GLYPH_PX = { top: 1464, bottom: 1566 } as const;
+
 export const LAYOUT = {
   photo: { top: 0.029, left: 0.05, width: 0.9, height: 0.4634 },
   textBlock: { top: 0.6, left: 0.1, width: 0.8 },
-  igBlock: { top: 0.845, left: 0.18, width: 0.46 },
+  /**
+   * The Instagram lines: left edge and width as fractions of the card width,
+   * `middle` (where the pair is centred) as a fraction of its height. The
+   * block ends at .64, short of the QR's left edge at .66, so the lines keep
+   * a 1.1 mm gap to the QR at any length.
+   */
+  igBlock: {
+    left: 0.18,
+    width: 0.46,
+    middle: (IG_GLYPH_PX.top + IG_GLYPH_PX.bottom) / 2 / TEMPLATE_PX.height,
+  },
   qr: { top: 0.8, right: 0.075, width: 0.265 },
 } as const;
 
@@ -339,19 +357,26 @@ export type TypeWeight = (typeof TYPE)[keyof typeof TYPE]["weight"];
  * design sets it at. Shrinking a column therefore parks the breed first and
  * goes on taking the name down until it too bottoms out.
  *
- * Only a pet's own two runs carry a floor, because they are the only type on
- * the card that can be resized: the owner line and the Instagram lines are set
- * where and as the design sets them.
+ * A pet's own two runs carry a floor because the talent can resize them; the
+ * Instagram lines carry one because they shrink on their own to stay on one
+ * line. The owner line is set where and as the design sets it.
  *
  * A run the fitting rules have ALREADY pushed below its floor — a long breed
  * squeezed to clear its neighbour — is never pushed back UP to it: it simply
  * cannot be shrunk any further.
  */
-const MIN_TYPE_MM = { name: 3.0, breed: 1.8 } as const;
+const MIN_TYPE_MM = { name: 3.0, breed: 1.8, ig: (4 * 25.4) / 72 } as const;
 
 export const MIN_TYPE_SIZE = {
   name: MIN_TYPE_MM.name / CARD_TRIM_MM.width,
   breed: MIN_TYPE_MM.breed / CARD_TRIM_MM.width,
+  /**
+   * The Instagram name and handle are never broken onto a second line: a long
+   * one is set smaller until it fits its block, down to 4 pt (1.41 mm) and no
+   * further. One that still does not fit at 4 pt is cut short with "…" —
+   * nobody can change the size, so this floor is what keeps it printable.
+   */
+  ig: MIN_TYPE_MM.ig / CARD_TRIM_MM.width,
 } as const;
 
 /**
@@ -592,10 +617,62 @@ export const inkCentred = (m: Measured, axis: number, size: number) =>
 export const inkOffset = (m: Measured) => m.advance / 2 - inkMid(m);
 
 /* ------------------------------------------------------------------ *
+ * One line, made to fit
+ * ------------------------------------------------------------------ */
+
+const ELLIPSIS = "…";
+
+/** A string's user-perceived characters, so an emoji is never cut in half. */
+function graphemes(text: string): string[] {
+  const Seg = (Intl as { Segmenter?: typeof Intl.Segmenter }).Segmenter;
+  if (Seg) {
+    return Array.from(new Seg("ja", { granularity: "grapheme" }).segment(text), (s) => s.segment);
+  }
+  return Array.from(text);
+}
+
+/**
+ * Sets a string on ONE line inside `room` (a card-width fraction): at
+ * `design` if it fits there, smaller until it does, never below `floor`. A
+ * string still too wide at `floor` is cut short and ends in "…".
+ *
+ * `measure` gives the string in ems, so the width at any size is a straight
+ * multiplication. The ink's right edge counts as well as the advance, so a
+ * glyph overhanging its own advance cannot poke past the room either.
+ */
+export function fitOneLine(
+  measure: (text: string) => Measured,
+  text: string,
+  room: number,
+  design: number,
+  floor: number,
+): { text: string; size: number } {
+  const reach = (value: string) => {
+    const m = measure(value);
+    return Math.max(m.advance, m.inkRight);
+  };
+  const ems = reach(text);
+  if (!ems) return { text, size: design };
+  const size = Math.min(design, room / ems);
+  if (size >= floor) return { text, size };
+
+  const chars = graphemes(text);
+  let lo = 0;
+  let hi = chars.length - 1;
+  // The longest beginning of the string that still fits with "…" after it.
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (reach(chars.slice(0, mid).join("").trimEnd() + ELLIPSIS) * floor <= room) lo = mid;
+    else hi = mid - 1;
+  }
+  return { text: chars.slice(0, lo).join("").trimEnd() + ELLIPSIS, size: floor };
+}
+
+/* ------------------------------------------------------------------ *
  * Line breaking
  * ------------------------------------------------------------------ *
  *
- * The owner line and the two Instagram lines are flowed rather than placed,
+ * The owner line is flowed rather than placed,
  * so a long one has to be broken somewhere — and both renderers have to break
  * it in the same place. The rules live here and each renderer supplies its own
  * width function, measured in the font it is actually setting.
