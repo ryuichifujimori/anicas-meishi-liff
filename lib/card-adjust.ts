@@ -30,6 +30,7 @@ import {
   type Measured,
   type TypeSpec,
   EMPTY_MEASURE,
+  fitOneLine,
   inkCentred,
   inkOffset,
   inkWidth,
@@ -362,7 +363,7 @@ export type ResolvedCard = {
   breed: PlacedRun;
   name: PlacedRun;
   owner: PlacedRun;
-  /** The Instagram line, exactly where the design flows it. Not movable. */
+  /** The Instagram name and handle, one line each, centred on the glyph. Not movable. */
   ig: { runs: PlacedRun[] };
   /** The QR, exactly where the design puts it. Not movable. */
   qr: CardRect;
@@ -559,23 +560,7 @@ export function resolveCard(input: ResolveInput): ResolvedCard {
     height: wToH(LAYOUT.qr.width),
   };
 
-  let igFlow = 0;
-  const igStack = (spec: TypeSpec, lines: number) => {
-    if (!lines) return 0;
-    igFlow += spec.marginTop;
-    const top = igFlow;
-    igFlow += lines * LINE_HEIGHT * spec.size;
-    return top;
-  };
-  const igTop = (offset: number) => LAYOUT.igBlock.top + wToH(offset);
-  const igRuns = [
-    flowed(TYPE.igName, text.igName, LAYOUT.igBlock, "left", measure, (lines) =>
-      igTop(igStack(TYPE.igName, lines)),
-    ),
-    flowed(TYPE.igHandle, text.igHandle, LAYOUT.igBlock, "left", measure, (lines) =>
-      igTop(igStack(TYPE.igHandle, lines)),
-    ),
-  ];
+  const igRuns = instagramRuns(text, measure);
 
   /* ---- and where everything actually ends up ---- */
 
@@ -698,11 +683,55 @@ export function resolveCard(input: ResolveInput): ResolvedCard {
 const slid = (r: CardRect, dx: number): CardRect => ({ ...r, x: r.x + dx });
 
 /* ------------------------------------------------------------------ *
+ * The Instagram lines
+ * ------------------------------------------------------------------ */
+
+/**
+ * The Instagram name and the @handle, each on ONE line.
+ *
+ * Each is set at its design size if it fits the block, and smaller until it
+ * does if it does not (`fitOneLine`, floor `MIN_TYPE_SIZE.ig`). The line box
+ * follows the size it was set at, and the pair — name, the handle's margin,
+ * handle — is centred on the Instagram glyph's middle row, so the glyph sits
+ * level with the middle of the two lines however long either of them is.
+ */
+function instagramRuns(text: CardText, measure: MeasureRun): PlacedRun[] {
+  const block = LAYOUT.igBlock;
+  const fitted = ([
+    [TYPE.igName, text.igName],
+    [TYPE.igHandle, text.igHandle],
+  ] as const).map(([spec, value]) => {
+    const fit = value
+      ? fitOneLine((v) => measure(spec, v), value, block.width, spec.size, MIN_TYPE_SIZE.ig)
+      : { text: "", size: spec.size };
+    return { spec, ...fit, lineBox: LINE_HEIGHT * fit.size };
+  });
+
+  const shown = fitted.filter((run) => run.text);
+  const height = shown.reduce(
+    (total, run, i) => total + (i ? run.spec.marginTop : 0) + run.lineBox,
+    0,
+  );
+
+  let flow = block.middle - wToH(height) / 2;
+  let first = true;
+  return fitted.map((run): PlacedRun => {
+    const placed: PlacedRun = { spec: run.spec, size: run.size, lineBox: run.lineBox, lines: [] };
+    if (!run.text) return placed;
+    if (!first) flow += wToH(run.spec.marginTop);
+    first = false;
+    placed.lines = [{ text: run.text, x: block.left, top: flow, size: run.size }];
+    flow += wToH(run.lineBox);
+    return placed;
+  });
+}
+
+/* ------------------------------------------------------------------ *
  * Flowed runs and the boxes they occupy
  * ------------------------------------------------------------------ */
 
 /**
- * One of the card's flowed lines — the owner, the Instagram name, the handle.
+ * The card's flowed line — the owner.
  * It is broken to the block's width by the shared rule in
  * `lib/meishi-layout.ts` (rather than by CSS in one renderer and by arithmetic
  * in the other), then each line is placed: left-aligned at the block's edge,
